@@ -1,6 +1,6 @@
 {
   "description": "virtiofs plugin for Docker",
-  "documentation": "https://docs.docker.com/engine/extend/plugins/",
+  "documentation": "github.com/madddintribled/docker-volume-virtiofs",
   "entrypoint": ["/docker-volume-virtiofs"],
   "network": {
     "type": "host"
@@ -9,7 +9,15 @@
     "types": ["docker.volumedriver/1.0"],
     "socket": "virtiofs.sock"
   },
-  "linux": {
-    "capabilities": ["CAP_SYS_ADMIN"]
-  }
+  "Linux": {
+    "Capabilities": [
+      "CAP_SYS_ADMIN",
+      "CAP_SYS_MODULE"
+    ],
+    "AllowAllDevices": true,
+    "Devices": null
+  },
+  "Mounts": [
+  ],
+  "PropagatedMount": "/docker-virtiofs-volumes"
 }
