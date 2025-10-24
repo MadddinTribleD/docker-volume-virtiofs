@@ -47,3 +47,5 @@ go.work
 
 
 myplugin/rootfs/
+
+__debug*

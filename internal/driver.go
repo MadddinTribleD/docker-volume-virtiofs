@@ -15,8 +15,7 @@ var _ volume.Driver = &virtiofsDriver{}
 type virtiofsDriver struct {
 	root string
 
-	tags    map[string]TagInfo
-	volumes map[string][]VolumeInfo
+	tags map[string]TagInfo
 
 	mutex *sync.Mutex
 }
@@ -27,22 +26,10 @@ func NewDriver(root string) (*virtiofsDriver, error) {
 	}
 
 	return &virtiofsDriver{
-		root:    root,
-		tags:    map[string]TagInfo{},
-		volumes: map[string][]VolumeInfo{},
-		mutex:   &sync.Mutex{},
+		root:  root,
+		tags:  map[string]TagInfo{},
+		mutex: &sync.Mutex{},
 	}, nil
-}
-
-func (v *virtiofsDriver) findVolumeByName(name string) (*VolumeInfo, bool) {
-	for _, volumes := range v.volumes {
-		for _, vol := range volumes {
-			if vol.Name == name {
-				return &vol, true
-			}
-		}
-	}
-	return nil, false
 }
 
 // Capabilities implements volume.Driver.
@@ -56,6 +43,32 @@ func (v *virtiofsDriver) Capabilities() *volume.CapabilitiesResponse {
 	}
 }
 
+func (v *virtiofsDriver) tempMount(name string) error {
+	slog.Info("Tempmount: mounting tag temporarily", slog.String("name", name))
+
+	tag := NewTagInfo(name, v.root)
+
+	if err := virtiofs.Mount(name, tag.MountPath); err != nil {
+		slog.Error("Tempmount: failed to mount virtiofs volume", slog.String("tag", name), slog.Any("err", err))
+		return err
+	}
+
+	defer func() {
+		slog.Info("Tempmount: unmounting tag after temporary mount", slog.String("tag", name))
+		if err := virtiofs.Unmount(name); err != nil {
+			slog.Error("Tempmount: failed to unmount virtiofs volume after temporary mount", slog.String("tag", name), slog.Any("err", err))
+		}
+
+		tag.Mounted = false
+		v.tags[name] = tag
+	}()
+
+	tag.Mounted = true
+	v.tags[name] = tag
+
+	return nil
+}
+
 // Create implements volume.Driver.
 func (v *virtiofsDriver) Create(req *volume.CreateRequest) error {
 	v.mutex.Lock()
@@ -63,43 +76,21 @@ func (v *virtiofsDriver) Create(req *volume.CreateRequest) error {
 
 	slog.Info("Create: creating volume", slog.String("name", req.Name))
 
-	vol, err := parseVolumeName(req.Name)
-	if err != nil {
-		slog.Error("Create: failed to parse volume name", slog.String("name", req.Name), slog.Any("err", err))
-		return err
-	}
+	tag, exists := v.tags[req.Name]
 
-	tag, exists := v.tags[vol.Tag]
-	if !exists {
-		tag = NewTagInfo(vol.Tag, v.root)
-	}
+	// if does not exist or is not mounted, mount it temporarily
+	if !exists || !tag.Mounted {
+		tag = NewTagInfo(req.Name, v.root)
 
-	if !tag.Mounted {
-		if err := virtiofs.Mount(vol.Tag, tag.MountPath); err != nil {
-			slog.Error("Create: failed to mount virtiofs volume", slog.String("tag", vol.Tag), slog.Any("err", err))
+		if err := v.tempMount(req.Name); err != nil {
+			slog.Error("Create: failed to temporarily mount virtiofs volume", slog.String("tag", req.Name), slog.Any("err", err))
 			return err
 		}
 
-		defer func() {
-			slog.Info("Create: unmounting virtiofs volume after creation", slog.String("tag", vol.Tag))
-			if err := virtiofs.Unmount(vol.Tag); err != nil {
-				slog.Error("Create: failed to unmount virtiofs volume after creation", slog.String("tag", vol.Tag), slog.Any("err", err))
-			}
-
-			tag.Mounted = false
-			v.tags[vol.Tag] = tag
-		}()
-
-		tag.Mounted = true
-		v.tags[vol.Tag] = tag
+		return nil
 	}
 
-	if err := os.MkdirAll(vol.Mountpoint(v.root), virtiofs.DefaultFolderPermission); err != nil {
-		slog.Error("Create: failed to create mountpoint directory", slog.String("mountpoint", vol.Mountpoint(v.root)), slog.Any("err", err))
-		return fmt.Errorf("failed to create mountpoint directory: %w", err)
-	}
-
-	slog.Info("Create: volume created successfully", slog.String("name", req.Name))
+	slog.Info("Create: volume already exists", slog.String("name", req.Name))
 	return nil
 }
 
@@ -110,39 +101,21 @@ func (v *virtiofsDriver) Get(req *volume.GetRequest) (*volume.GetResponse, error
 
 	slog.Info("Get: getting volume", slog.String("name", req.Name))
 
-	vol, err := parseVolumeName(req.Name)
-	if err != nil {
-		slog.Error("Get: failed to parse volume name", slog.String("name", req.Name), slog.Any("err", err))
-		return nil, err
-	}
+	tag, exists := v.tags[req.Name]
+	if !exists || !tag.Mounted {
+		tag = NewTagInfo(req.Name, v.root)
 
-	tag, exists := v.tags[vol.Tag]
-	if !exists {
-		slog.Error("Get: tag for volume not found", slog.String("tag", vol.Tag))
-		return nil, fmt.Errorf("tag for volume not found: %s", vol.Tag)
-	}
-
-	if !tag.Mounted {
-		err = virtiofs.Mount(vol.Tag, tag.MountPath)
-		if err != nil {
-			slog.Error("Get: failed to mount virtiofs volume", slog.String("tag", vol.Tag), slog.Any("err", err))
+		if err := v.tempMount(req.Name); err != nil {
+			slog.Error("Create: failed to temporarily mount virtiofs volume", slog.String("tag", req.Name), slog.Any("err", err))
 			return nil, err
 		}
-
-		tag.Mounted = true
-		v.tags[vol.Tag] = tag
-	}
-
-	if _, err := os.Stat(vol.Mountpoint(v.root)); os.IsNotExist(err) {
-		slog.Error("Get: mountpoint does not exist", slog.String("mountpoint", vol.Mountpoint(v.root)))
-		return nil, fmt.Errorf("mountpoint does not exist: %s", vol.Mountpoint(v.root))
 	}
 
 	slog.Info("Get: volume retrieved successfully", slog.String("name", req.Name))
 	return &volume.GetResponse{
 		Volume: &volume.Volume{
 			Name:       req.Name,
-			Mountpoint: vol.Mountpoint(v.root),
+			Mountpoint: tag.MountPath,
 		},
 	}, nil
 }
@@ -154,15 +127,13 @@ func (v *virtiofsDriver) List() (*volume.ListResponse, error) {
 
 	slog.Info("List: listing volumes")
 
-	result := make([]*volume.Volume, 0)
+	result := make([]*volume.Volume, 0, len(v.tags))
 
-	for _, volumes := range v.volumes {
-		for _, vol := range volumes {
-			result = append(result, &volume.Volume{
-				Name:       vol.Name,
-				Mountpoint: vol.Mountpoint(v.root),
-			})
-		}
+	for name, tag := range v.tags {
+		result = append(result, &volume.Volume{
+			Name:       name,
+			Mountpoint: tag.MountPath,
+		})
 	}
 
 	slog.Info("List: volumes listed successfully", slog.Int("count", len(result)))
@@ -178,37 +149,26 @@ func (v *virtiofsDriver) Mount(req *volume.MountRequest) (*volume.MountResponse,
 
 	slog.Info("Mount: mounting volume", slog.String("name", req.Name))
 
-	vol, err := parseVolumeName(req.Name)
-	if err != nil {
-		slog.Error("Mount: failed to parse volume name", slog.String("name", req.Name), slog.Any("err", err))
-		return nil, err
+	tag, exists := v.tags[req.Name]
+	if !exists {
+		tag = NewTagInfo(req.Name, v.root)
 	}
 
-	tag, exists := v.tags[vol.Tag]
-	if !exists {
-		tag = NewTagInfo(vol.Tag, v.root)
-
-		if err := virtiofs.Mount(vol.Tag, tag.MountPath); err != nil {
-			slog.Error("Mount: failed to mount virtiofs volume", slog.String("tag", vol.Tag), slog.Any("err", err))
+	if !tag.Mounted {
+		if err := virtiofs.Mount(req.Name, tag.MountPath); err != nil {
+			slog.Error("Mount: failed to mount virtiofs volume", slog.String("tag", req.Name), slog.Any("err", err))
 			return nil, err
 		}
 
 		tag.Mounted = true
-		v.tags[vol.Tag] = tag
+		v.tags[req.Name] = tag
+	} else {
+		slog.Info("Mount: volume already mounted", slog.String("name", req.Name))
 	}
 
-	mountpoint := vol.Mountpoint(v.root)
-
-	if err := os.MkdirAll(mountpoint, virtiofs.DefaultFolderPermission); err != nil {
-		slog.Error("Mount: failed to create mountpoint directory", slog.String("mountpoint", mountpoint), slog.Any("err", err))
-		return nil, fmt.Errorf("failed to create mountpoint directory: %w", err)
-	}
-
-	v.volumes[vol.Tag] = append(v.volumes[vol.Tag], vol)
-
-	slog.Info("Mount: volume mounted successfully", slog.String("name", req.Name), slog.String("mountpoint", mountpoint))
+	slog.Info("Mount: volume mounted successfully", slog.String("name", req.Name), slog.String("mountpoint", tag.MountPath))
 	return &volume.MountResponse{
-		Mountpoint: mountpoint,
+		Mountpoint: tag.MountPath,
 	}, nil
 }
 
@@ -219,23 +179,11 @@ func (v *virtiofsDriver) Path(req *volume.PathRequest) (*volume.PathResponse, er
 
 	slog.Info("Path: getting path for volume", slog.String("name", req.Name))
 
-	vol, err := parseVolumeName(req.Name)
-	if err != nil {
-		slog.Error("Path: failed to parse volume name", slog.String("name", req.Name), slog.Any("err", err))
-		return nil, err
-	}
+	tag := NewTagInfo(req.Name, v.root)
 
-	_, exists := v.findVolumeByName(vol.Name)
-	if !exists {
-		slog.Error("Path: volume not found", slog.String("name", req.Name))
-		return nil, fmt.Errorf("volume not found: %s", req.Name)
-	}
-
-	mountpoint := vol.Mountpoint(v.root)
-
-	slog.Info("Path: volume path retrieved successfully", slog.String("name", req.Name), slog.String("mountpoint", mountpoint))
+	slog.Info("Path: volume path retrieved successfully", slog.String("name", req.Name), slog.String("mountpoint", tag.MountPath))
 	return &volume.PathResponse{
-		Mountpoint: mountpoint,
+		Mountpoint: tag.MountPath,
 	}, nil
 }
 
@@ -256,50 +204,23 @@ func (v *virtiofsDriver) Unmount(req *volume.UnmountRequest) error {
 
 	slog.Info("Umount: unmounting volume", slog.String("name", req.Name))
 
-	_, err := parseVolumeName(req.Name)
-	if err != nil {
-		slog.Error("Umount: failed to parse volume name", slog.String("name", req.Name), slog.Any("err", err))
+	tag, exists := v.tags[req.Name]
+	if !exists {
+		slog.Info("Umount: volume does not exist", slog.String("name", req.Name))
+		return nil
+	}
+
+	if !tag.Mounted {
+		slog.Info("Umount: volume is not mounted", slog.String("name", req.Name))
+		return nil
+	}
+	if err := virtiofs.Unmount(tag.MountPath); err != nil {
+		slog.Error("Umount: failed to unmount virtiofs volume", slog.String("tag", req.Name), slog.Any("err", err))
 		return err
 	}
 
-	vol, exists := v.findVolumeByName(req.Name)
-	if !exists {
-		slog.Error("Umount: volume not found", slog.String("name", req.Name))
-		return fmt.Errorf("volume not found: %s", req.Name)
-	}
-
-	volumes := v.volumes[vol.Tag]
-	for i, v := range volumes {
-		if v.Name == req.Name {
-			// Remove volume from slice
-			volumes = append(volumes[:i], volumes[i+1:]...)
-			break
-		}
-	}
-
-	// Tag is no longer used, unmount it
-	if len(volumes) == 0 {
-		delete(v.volumes, vol.Tag)
-
-		mount, exists := v.tags[vol.Tag]
-		if !exists {
-			slog.Error("Umount: tag info not found", slog.String("tag", vol.Tag))
-			return fmt.Errorf("tag info not found: %s", vol.Tag)
-		}
-
-		if !mount.Mounted {
-			slog.Info("Umount: volume is not mounted", slog.String("name", req.Name))
-			return nil
-		}
-
-		if err := virtiofs.Unmount(vol.Tag); err != nil {
-			slog.Error("Umount: error unmounting tag", slog.String("tag", vol.Tag), slog.String("error", err.Error()))
-			return err
-		}
-
-		mount.Mounted = false
-		v.tags[vol.Tag] = mount
-	}
+	tag.Mounted = false
+	v.tags[req.Name] = tag
 
 	slog.Info("Umount: volume unmounted successfully", slog.String("name", req.Name))
 	return nil
