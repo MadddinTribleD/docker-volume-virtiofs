@@ -13,7 +13,18 @@ const (
 	DefaultFolderPermission = 0644
 )
 
-func Mount(tag, mountpoint string) error {
+type Mounter interface {
+	Mount(tag, mountpoint string) error
+	Unmount(tag string) error
+}
+
+func NewMounter() Mounter {
+	return virtiofsMounter{}
+}
+
+type virtiofsMounter struct{}
+
+func (virtiofsMounter) Mount(tag, mountpoint string) error {
 	slog.Info("Mounting virtiofs", slog.String("tag", tag), slog.String("mountpoint", mountpoint))
 
 	if err := os.MkdirAll(mountpoint, DefaultFolderPermission); err != nil {
@@ -30,7 +41,7 @@ func Mount(tag, mountpoint string) error {
 	return nil
 }
 
-func Unmount(tag string) error {
+func (virtiofsMounter) Unmount(tag string) error {
 	slog.Info("Unmounting virtiofs", slog.String("tag", tag))
 
 	result, err := cmd.ExecAndCaptureOutput("umount", tag)

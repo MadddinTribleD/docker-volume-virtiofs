@@ -5,13 +5,17 @@ import (
 )
 
 type TagInfo struct {
-	Mounted   bool
-	MountPath string
+	Name         string
+	MountPath    string
+	Mounted      bool
+	MountedTimes int
 }
 
-func NewTagInfo(tag string, root string) TagInfo {
-	return TagInfo{
-		Mounted:   false,
-		MountPath: path.Join(root, tag),
+func NewTagInfo(tag string, root string) *TagInfo {
+	return &TagInfo{
+		Name:         tag,
+		MountPath:    path.Join(root, tag),
+		Mounted:      false,
+		MountedTimes: 0,
 	}
 }
