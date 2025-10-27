@@ -30,6 +30,7 @@ func NewDriver(root string) (*virtiofsDriver, error) {
 	return &virtiofsDriver{
 		root:    root,
 		tags:    map[string]*TagInfo{},
+		mounter: virtiofs.NewMounter(),
 		volumes: map[string]*VolumeInfo{},
 		mutex:   &sync.Mutex{},
 	}, nil
