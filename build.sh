@@ -8,4 +8,4 @@ rm -rf ./myplugin/rootfs/*
 docker export $id | tar -x -C ./myplugin/rootfs
 docker rm -vf "$id"
 
-docker plugin create docker-volume-virtiofs ./myplugin
+docker plugin create madddintribled/docker-volume-virtiofs ./myplugin
